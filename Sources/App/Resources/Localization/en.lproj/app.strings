@@ -25,8 +25,12 @@
 "app.display.builtIn" = "Built-in";
 "app.display.numbered" = "Display %ld";
 
-/* Recording. */
+/* Recording. saveFailed: the alert after a recording could not be saved; message: the error. */
 "app.recording.diskAlmostFull" = "Recording stopped: the disk is almost full.";
+"app.recording.saveFailed.title" = "The recording is not saved yet";
+"app.recording.saveFailed.message" = "%@\n\nThe recording is kept until you decide. If the disk is full, free up some space, then try again.";
+"app.recording.saveFailed.tryAgain" = "Try again";
+"app.recording.saveFailed.discard" = "Discard recording";
 "app.recording.screenUnavailable" = "Screen recording is not available. Grant Screen Recording access and try again.";
 "app.recording.cameraUnavailable" = "Camera is not available. Allow camera access for %@ in System Settings › Privacy & Security › Camera.";
 

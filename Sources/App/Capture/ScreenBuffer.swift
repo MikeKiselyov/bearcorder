@@ -94,6 +94,10 @@ final class ScreenBuffer: NSObject, SCStreamOutput, SCStreamDelegate {
     var lastFrameTime: Double = 0
     var outputSize = CGSize(width: 1920, height: 1080)
     var pinnedFrom: Double?
+    /// Spans that saves read right now (`BufferHold`): their segments stay on disk. Queue only.
+    var holds: [UUID: ClosedRange<Double>] = [:]
+    /// The app is done with this buffer (`drop`). Queue only.
+    var dropped = false
     var frameTimes: [Double] = []
     /// When old segments were last looked at (`pruneSegments`).
     var lastPrune: Double = 0
@@ -278,6 +282,19 @@ final class ScreenBuffer: NSObject, SCStreamOutput, SCStreamDelegate {
         streamConfiguration.sampleRate = 48000
         streamConfiguration.channelCount = 2
         return streamConfiguration
+    }
+
+    /// Stops for good: the pieces go from the disk now, except those a save still reads
+    /// (`BufferHold`), which go when it is done. `stop()` alone keeps them, for a start that goes on.
+    func drop() async {
+        await stop()
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            queue.async {
+                self.dropped = true
+                self.deleteUnheldSegments()
+                continuation.resume()
+            }
+        }
     }
 
     func stop() async {

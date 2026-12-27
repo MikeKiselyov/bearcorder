@@ -114,6 +114,8 @@ enum DevChecks {
         checkBufferStateFromSeveralThreads()
         await checkFailedAppendsLogOnce(folder: folder)
         await checkRecordingIsToldAboutFullDisk(folder: folder)
+        await checkDroppedBufferDeletesItsFiles(folder: folder)
+        await checkFailedRecordingIsSavedAgain(folder: folder)
         await checkFilterRefreshEndsWithTheBuffer()
         await checkPopUpChoices()
         await checkTextInput()

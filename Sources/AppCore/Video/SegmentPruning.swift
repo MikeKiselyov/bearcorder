@@ -20,4 +20,13 @@ public enum SegmentPruning {
         }
         return false
     }
+
+    /// Whether a save still needs a segment. `margin` covers a segment whose last frame is older than
+    /// the start of the save: on a still screen its picture goes on until the next frame.
+    public static func isHeld(start: Double, end: Double, holds: [ClosedRange<Double>], margin: Double) -> Bool {
+        for hold in holds where start <= hold.upperBound && end >= hold.lowerBound - margin {
+            return true
+        }
+        return false
+    }
 }

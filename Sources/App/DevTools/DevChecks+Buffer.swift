@@ -864,6 +864,137 @@ extension DevChecks {
         return Int(pixels[(row * image.width + column) * 4])
     }
 
+    /// Frames ten times a second between two moments.
+    private static func feed(_ buffer: ScreenBuffer, _ pixels: CVPixelBuffer, from start: Double, to end: Double) async {
+        var time = start
+        while time <= end {
+            await waitUntilBufferTakesFrames(buffer)
+            if let sample = sampleBuffer(pixels, at: time) {
+                buffer.queue.sync {
+                    buffer.appendVideo(sample, at: time)
+                }
+            }
+            time += 0.1
+        }
+    }
+
+    private static func bufferFiles() -> Int {
+        return (try? FileManager.default.contentsOfDirectory(atPath: AppPaths.buffer.path))?.count ?? 0
+    }
+
+    /// A buffer that is replaced or turned off deletes its pieces at once; before, they stayed on
+    /// disk until the app quit. Pieces a save reads stay until it is done.
+    static func checkDroppedBufferDeletesItsFiles(folder: URL) async {
+        let previousSupport = AppPaths.supportOverride
+        let support = folder.appendingPathComponent("dropped-buffer", isDirectory: true)
+        AppPaths.supportOverride = support
+        defer {
+            AppPaths.supportOverride = previousSupport
+            try? FileManager.default.removeItem(at: support)
+        }
+        let size = CGSize(width: 160, height: 96)
+        guard let pixels = solidPixelBuffer(size: size) else {
+            check(false, "dropped buffer: made-up frame")
+            return
+        }
+        let now = CACurrentMediaTime()
+
+        let stopped = ScreenBuffer(displayID: 990_021)
+        stopped.queue.sync {
+            stopped.configuration.framesPerSecond = 10
+            stopped.outputSize = size
+        }
+        await feed(stopped, pixels, from: now - 25, to: now)
+        await stopped.stop()
+        let afterStop = bufferFiles()
+        await stopped.drop()
+        let afterDrop = bufferFiles()
+        check(afterStop >= 3 && afterDrop == 0, "a dropped buffer deletes its files, a stopped one keeps them", "files after stop: \(afterStop), after drop: \(afterDrop)")
+
+        // Four pieces; a save reads the last few seconds.
+        let held = ScreenBuffer(displayID: 990_022)
+        held.queue.sync {
+            held.configuration.framesPerSecond = 10
+            held.outputSize = size
+        }
+        await feed(held, pixels, from: now - 35, to: now)
+        let hold = BufferHold([held], ranges: [(start: now - 4, end: now)])
+        await held.drop()
+        let whileHeld = held.queue.sync { held.segments.count }
+        let filesWhileHeld = bufferFiles()
+        do {
+            let clip = try await ClipComposer.export(buffers: [held], ranges: [(start: now - 4, end: now)], area: nil, framesPerSecond: 10)
+            check(abs(clip.duration - 4) < 0.2, "a clip is saved from a buffer that was replaced meanwhile", "got \(clip.duration)")
+            try? FileManager.default.removeItem(at: clip.url)
+        } catch {
+            check(false, "a clip is saved from a buffer that was replaced meanwhile", "\(error)")
+        }
+        hold.release()
+        let left = held.queue.sync { held.segments.count }
+        check(whileHeld >= 1 && whileHeld < 4 && filesWhileHeld == whileHeld && left == 0 && bufferFiles() == 0, "the pieces a save reads go when it is done, the others at once", "held: \(whileHeld), files: \(filesWhileHeld), left: \(left), files: \(bufferFiles())")
+    }
+
+    /// A recording that could not be saved is still there for "Try again", also after the buffer it
+    /// came from was replaced, and is deleted once the person gives up.
+    static func checkFailedRecordingIsSavedAgain(folder: URL) async {
+        let app = AppState.shared
+        let defaults = UserDefaults.standard
+        let automation = defaults.object(forKey: "automationEnabled")
+        let message = app.statusMessage
+        let previousSupport = AppPaths.supportOverride
+        let support = folder.appendingPathComponent("save-again", isDirectory: true)
+        AppPaths.supportOverride = support
+        // No alert window in the test.
+        defaults.set(true, forKey: "automationEnabled")
+        // The alert's lines are not the person's log.
+        Log.errorObserver = { _ in true }
+        defer {
+            Log.errorObserver = nil
+            app.failingRecordingSavesForTests = 0
+            app.recordingSaveRetriesForTests = 0
+            app.statusMessage = message
+            if let automation {
+                defaults.set(automation, forKey: "automationEnabled")
+            } else {
+                defaults.removeObject(forKey: "automationEnabled")
+            }
+            AppPaths.supportOverride = previousSupport
+            try? FileManager.default.removeItem(at: support)
+        }
+        let size = CGSize(width: 160, height: 96)
+        guard let pixels = solidPixelBuffer(size: size) else {
+            check(false, "save again: made-up frame")
+            return
+        }
+        let buffer = ScreenBuffer(displayID: 990_023)
+        buffer.queue.sync {
+            buffer.configuration.framesPerSecond = 10
+            buffer.outputSize = size
+        }
+        let now = CACurrentMediaTime()
+        await feed(buffer, pixels, from: now - 6, to: now)
+        let ranges = [(start: now - 5, end: now)]
+        let hold = BufferHold([buffer], ranges: ranges)
+        await buffer.drop()
+        let recording = AppState.FinishedRecording(buffers: [buffer], audioFrom: buffer, ranges: ranges, area: nil, framesPerSecond: 10, app: nil)
+
+        // The first try fails again, the second one works.
+        app.failingRecordingSavesForTests = 1
+        app.recordingSaveRetriesForTests = 2
+        let saved = await app.saveRecordingAgain(recording, after: CocoaError(.fileWriteOutOfSpace))
+        check(saved != nil && abs((saved?.duration ?? 0) - 5) < 0.2 && !app.isSaving, "a recording that could not be saved is saved by \"Try again\"", "duration: \(String(describing: saved?.duration)), isSaving: \(app.isSaving)")
+        if let saved {
+            CaptureStore.shared.delete(saved)
+        }
+
+        // Given up: nothing is saved, and the pieces go.
+        app.recordingSaveRetriesForTests = 0
+        let givenUp = await app.saveRecordingAgain(recording, after: CocoaError(.fileWriteOutOfSpace))
+        hold.release()
+        let left = buffer.queue.sync { buffer.segments.count }
+        check(givenUp == nil && left == 0 && bufferFiles() == 0, "a recording that was given up leaves no files", "pieces: \(left), files: \(bufferFiles())")
+    }
+
     /// Waits while the buffer's writer is busy, so no made-up frame is dropped.
     private static func waitUntilBufferTakesFrames(_ buffer: ScreenBuffer) async {
         for _ in 0..<200 {

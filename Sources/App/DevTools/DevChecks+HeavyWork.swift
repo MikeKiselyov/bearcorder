@@ -121,7 +121,12 @@ extension DevChecks {
         document.exportSizes = [:]
         let rendersBeforeEdit = document.renderCount
         document.add(Annotation(tool: .rectangle, start: CGPoint(x: 10, y: 10), end: CGPoint(x: 60, y: 40), color: .blue, lineWidth: 4))
-        for _ in 0..<100 where document.exportSizes.isEmpty {
+        for _ in 0..<200 where document.exportSizes.isEmpty {
+            try? await Task.sleep(nanoseconds: 20_000_000)
+        }
+        let measuredFirst = Array(document.exportSizes.keys)
+        check(measuredFirst == [document.exportFormat], "an edit measures the chosen format first", "\(measuredFirst)")
+        for _ in 0..<200 where document.exportSizes.count < ScreenshotDocument.ExportFormat.allCases.count {
             try? await Task.sleep(nanoseconds: 50_000_000)
         }
         onMain = HeavyWork.takeMainThreadRuns()
@@ -137,13 +142,20 @@ extension DevChecks {
         // Save: one render for the file and the thumbnail.
         AppSettings.shared.outputFolderPath = folder.appendingPathComponent("saved", isDirectory: true).path
         let rendersBeforeSave = document.renderCount
-        let saved = document.saveToFolder()
+        let saved = await document.saveToFolder()
         let rendersForSave = document.renderCount - rendersBeforeSave
         var savedBytes = -1
         if let url = saved, let data = try? Data(contentsOf: url) {
             savedBytes = data.count
         }
+        onMain = HeavyWork.takeMainThreadRuns()
+        check(onMain.isEmpty, "saving a screenshot does not hold up the main thread", "on the main thread: \(onMain)")
         check(rendersForSave == 1 && savedBytes == expectedSizes[document.exportFormat] && FileManager.default.fileExists(atPath: shot.thumbnailURL.path), "saving a screenshot renders it once", "renders: \(rendersForSave), bytes: \(savedBytes)")
+
+        // A step guide or a comparison draws the picture, nobody sees its export sizes.
+        let shown = ScreenshotDocument(capture: shot, forEditing: false)
+        try? await Task.sleep(nanoseconds: 900_000_000)
+        check(shown != nil && shown?.exportSizes.isEmpty == true, "a screenshot shown outside the editor measures no export sizes")
     }
 }
 #endif

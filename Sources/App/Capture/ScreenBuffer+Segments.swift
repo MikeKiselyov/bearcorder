@@ -255,7 +255,11 @@ extension ScreenBuffer {
         segments[index].end = sessionEnd
         let segmentEnd = sessionEnd
         currentWriter.finishWriting { [weak self] in
-            guard let self = self else { return }
+            guard let self = self else {
+                // The buffer is gone: nobody can use the file.
+                try? FileManager.default.removeItem(at: url)
+                return
+            }
             self.queue.async {
                 let completed = currentWriter.status == .completed
                 for position in 0..<self.segments.count where self.segments[position].url == url {
@@ -265,6 +269,10 @@ extension ScreenBuffer {
                     Log.error("buffer[\(self.displayID)] segment finish failed: \(currentWriter.error?.localizedDescription ?? "status \(currentWriter.status.rawValue)")")
                     // A failed file is of no use: remove it now, not when it leaves the window.
                     self.pruneSegments(now: segmentEnd)
+                }
+                if self.dropped {
+                    // It was still being written when the others were deleted.
+                    self.deleteUnheldSegments()
                 }
                 completion?()
             }
@@ -286,9 +294,30 @@ extension ScreenBuffer {
         if let pinned = pinnedFrom {
             keepFrom = min(keepFrom, pinned - segmentLength)
         }
+        removeSegments { segment in
+            if segment.state == .finished && self.isHeld(segment) { return false }
+            return SegmentPruning.shouldRemove(state: segment.state, end: segment.end, keepFrom: keepFrom)
+        }
+    }
+
+    /// After `drop`: every closed segment no save reads. One still being written goes when its
+    /// writer is done. Queue only.
+    func deleteUnheldSegments() {
+        removeSegments { segment in
+            segment.state != .open && !self.isHeld(segment)
+        }
+    }
+
+    /// Queue only.
+    private func isHeld(_ segment: Segment) -> Bool {
+        return SegmentPruning.isHeld(start: segment.start, end: segment.end, holds: Array(holds.values), margin: segmentLength)
+    }
+
+    /// Deletes the files of the segments that `goes` picks. Queue only.
+    private func removeSegments(where goes: (Segment) -> Bool) {
         var kept: [Segment] = []
         for segment in segments {
-            if SegmentPruning.shouldRemove(state: segment.state, end: segment.end, keepFrom: keepFrom) {
+            if goes(segment) {
                 try? FileManager.default.removeItem(at: segment.url)
             } else {
                 kept.append(segment)
@@ -334,6 +363,24 @@ extension ScreenBuffer {
             self.pinnedFrom = time
             self.toldDiskAlmostFull = false
             self.checkDiskSpace()
+        }
+    }
+
+    /// Keeps the segments between two moments until `endHold`, also when the buffer is dropped.
+    func hold(from start: Double, to end: Double) -> UUID {
+        let id = UUID()
+        queue.async {
+            self.holds[id] = start...max(start, end)
+        }
+        return id
+    }
+
+    func endHold(_ hold: UUID) {
+        queue.async {
+            self.holds[hold] = nil
+            if self.dropped {
+                self.deleteUnheldSegments()
+            }
         }
     }
 
@@ -496,6 +543,26 @@ extension ScreenBuffer {
         let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
         for file in files {
             try? FileManager.default.removeItem(at: file)
+        }
+    }
+}
+
+/// What a save reads stays on disk until `release`: a buffer restarted or turned off meanwhile
+/// deletes its pieces, and a recording that could not be saved is tried again from them.
+struct BufferHold {
+    private var held: [(buffer: ScreenBuffer, id: UUID)] = []
+
+    init(_ buffers: [ScreenBuffer], ranges: [(start: Double, end: Double)]) {
+        guard let start = ranges.map({ range in range.start }).min(),
+              let end = ranges.map({ range in range.end }).max() else { return }
+        for buffer in buffers {
+            held.append((buffer: buffer, id: buffer.hold(from: start, to: end)))
+        }
+    }
+
+    func release() {
+        for item in held {
+            item.buffer.endHold(item.id)
         }
     }
 }

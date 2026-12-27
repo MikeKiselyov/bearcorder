@@ -189,18 +189,17 @@ extension AppState {
             exportBuffers = buffers.filter { buffer in buffer.displayFrame.intersects(area) }
         }
         recordingDisplay = nil
-        var failure: String?
+        // The sound is on the main display's buffer, which the area may not touch.
+        let finished = FinishedRecording(buffers: exportBuffers, audioFrom: primaryBuffer, ranges: ranges, area: region?.global, framesPerSecond: settings.recordingFramesPerSecond, app: app)
+        // Until it is saved or given up: the buffer restarts below, and that deletes its pieces.
+        let hold = BufferHold(buffers, ranges: ranges)
+        defer { hold.release() }
+        var failure: Error?
         do {
-            if region == nil {
-                let capture = try await saveClip(from: exportBuffers, ranges: ranges, app: app, framesPerSecond: settings.recordingFramesPerSecond)
-                WindowManager.shared.openEditor(for: capture)
-            } else {
-                // The sound is on the main display's buffer, which the area may not touch.
-                let clip = try await ClipComposer.export(buffers: exportBuffers, ranges: ranges, area: region?.global, framesPerSecond: settings.recordingFramesPerSecond, audioFrom: primaryBuffer)
-                try await finishClip(clip, app: app)
-            }
+            let capture = try await saveRecording(finished)
+            WindowManager.shared.openEditor(for: capture)
         } catch {
-            failure = error.localizedDescription
+            failure = error
         }
         for buffer in buffers {
             buffer.pin(from: nil)
@@ -209,9 +208,82 @@ extension AppState {
         // Before the alert, and not in a defer that runs when it closes: the alert of a menu bar app
         // can sit behind other windows, and by then the flag may belong to the next save.
         isSaving = false
-        if let failure {
-            showError(failure)
+        if let failure, let capture = await saveRecordingAgain(finished, after: failure) {
+            WindowManager.shared.openEditor(for: capture)
         }
+    }
+
+    /// A recording that ended: everything needed to save it, as often as it takes.
+    struct FinishedRecording {
+        var buffers: [ScreenBuffer]
+        var audioFrom: ScreenBuffer?
+        var ranges: [(start: Double, end: Double)]
+        /// The recorded area (global points), nil for whole displays.
+        var area: CGRect?
+        var framesPerSecond: Int
+        var app: NSRunningApplication?
+    }
+
+    private func saveRecording(_ recording: FinishedRecording) async throws -> Capture {
+        if failingRecordingSavesForTests > 0 {
+            failingRecordingSavesForTests -= 1
+            throw CocoaError(.fileWriteOutOfSpace)
+        }
+        guard let area = recording.area else {
+            return try await saveClip(from: recording.buffers, ranges: recording.ranges, app: recording.app, framesPerSecond: recording.framesPerSecond)
+        }
+        let clip = try await ClipComposer.export(buffers: recording.buffers, ranges: recording.ranges, area: area, framesPerSecond: recording.framesPerSecond, audioFrom: recording.audioFrom)
+        return try await finishClip(clip, app: recording.app)
+    }
+
+    /// After a failed save: asks whether to try again until the recording is saved or given up (nil).
+    /// The caller holds the recording's pieces (`BufferHold`), so they are still there.
+    func saveRecordingAgain(_ recording: FinishedRecording, after firstFailure: Error) async -> Capture? {
+        var failure = firstFailure
+        while true {
+            if case BufferError.nothingRecorded = failure {
+                // Nothing to try again with.
+                showError(failure.localizedDescription)
+                return nil
+            }
+            if !askToSaveAgain(failure.localizedDescription) {
+                Log.info("recording: given up after a failed save")
+                return nil
+            }
+            // Another save may have started while the alert was open.
+            while isSaving {
+                try? await Task.sleep(nanoseconds: 200_000_000)
+            }
+            Log.info("recording: saving again")
+            isSaving = true
+            do {
+                let capture = try await saveRecording(recording)
+                isSaving = false
+                statusMessage = nil
+                return capture
+            } catch {
+                isSaving = false
+                failure = error
+            }
+        }
+    }
+
+    private func askToSaveAgain(_ message: String) -> Bool {
+        Log.error("recording not saved: \(message)")
+        statusMessage = message
+        if Automation.isEnabled {
+            if recordingSaveRetriesForTests == 0 { return false }
+            recordingSaveRetriesForTests -= 1
+            return true
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = L("app.recording.saveFailed.title")
+        alert.informativeText = L("app.recording.saveFailed.message", message)
+        alert.addButton(withTitle: L("app.recording.saveFailed.tryAgain"))
+        alert.addButton(withTitle: L("app.recording.saveFailed.discard"))
+        return alert.runModal() == .alertFirstButtonReturn
     }
 
     func discardRecording() {

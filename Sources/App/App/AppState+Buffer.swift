@@ -120,7 +120,7 @@ extension AppState {
         }
         setBufferState(.starting)
         for buffer in buffers {
-            await buffer.stop()
+            await buffer.drop()
         }
         buffers = []
         do {
@@ -176,23 +176,22 @@ extension AppState {
             Log.error("startBuffer failed: \(error.localizedDescription)")
             // The displays started before the one that failed would keep capturing unseen.
             for buffer in buffers {
-                await buffer.stop()
+                await buffer.drop()
             }
             buffers = []
             micSink = nil
             setBufferState(.failed(error.localizedDescription))
-            var noDisplay = false
-            if case BufferError.noDisplay = error {
-                noDisplay = true
-                noteBufferLost()
-            }
-            if bufferRecovery.isWaiting {
-                if bufferRecovery.keepsTrying(afterNoDisplay: noDisplay) {
-                    scheduleBufferRecovery()
-                } else {
-                    Log.info("buffer: not starting again by itself after \(bufferRecovery.attempts) tries")
-                    endBufferRecovery()
+            if AppState.isDeclined(error) {
+                // Every try would ask for the permission again.
+                Log.info("buffer: not starting again by itself, the capture was declined")
+                endBufferRecovery()
+            } else {
+                var noDisplay = false
+                if case BufferError.noDisplay = error {
+                    noDisplay = true
                 }
+                bufferRecovery.startFailed(noDisplay: noDisplay)
+                scheduleBufferRecovery()
             }
         }
         refreshStatus()
@@ -231,7 +230,7 @@ extension AppState {
                 try await buffer.start(configuration, allowedWindowNumbers: allowedWindowNumbers)
             } catch {
                 Log.error("adding display \(displayID) to the buffer failed: \(error.localizedDescription)")
-                await buffer.stop()
+                await buffer.drop()
                 return false
             }
             buffers.append(buffer)
@@ -316,6 +315,7 @@ extension AppState {
     /// A display appeared or the Mac woke up: a buffer waiting to come back tries at once.
     func recoverBufferNow(reason: String) {
         if !bufferRecovery.isWaiting { return }
+        bufferRecovery.displaysChanged()
         bufferRecoveryTask?.cancel()
         bufferRecoveryTask = Task {
             await recoverBuffer(reason: reason)
@@ -348,6 +348,12 @@ extension AppState {
     static func isStoppedByUser(_ error: Error?) -> Bool {
         guard let nsError = error as NSError? else { return false }
         return nsError.domain == SCStreamErrorDomain && nsError.code == SCStreamError.Code.userStopped.rawValue
+    }
+
+    /// macOS or the person refused the capture itself.
+    static func isDeclined(_ error: Error) -> Bool {
+        let nsError = error as NSError
+        return nsError.domain == SCStreamErrorDomain && nsError.code == SCStreamError.Code.userDeclined.rawValue
     }
 
     /// The person stopped the capture from the macOS menu. A recording in progress is saved as usual;
@@ -396,7 +402,7 @@ extension AppState {
             await stopRecording()
         }
         for buffer in buffers {
-            await buffer.stop()
+            await buffer.drop()
         }
         buffers = []
         micSink = nil

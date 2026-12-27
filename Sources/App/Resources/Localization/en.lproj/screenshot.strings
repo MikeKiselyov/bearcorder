@@ -49,6 +49,7 @@
 "screenshot.message.copiedOnCapture" = "Copied to the clipboard · ⌘V to paste";
 "screenshot.message.copied" = "Copied to clipboard";
 "screenshot.message.saved" = "Saved to %@";
+"screenshot.message.copyFailed" = "Could not copy the screenshot";
 "screenshot.message.saveFailed" = "Could not save: %@";
 "screenshot.message.imageFailed" = "Could not add the image";
 "screenshot.message.imageAdded" = "Image added: drag to move, corners to resize";
