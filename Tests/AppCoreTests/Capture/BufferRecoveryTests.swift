@@ -33,22 +33,53 @@ final class BufferRecoveryTests: XCTestCase {
         XCTAssertTrue(recovery.isWaiting)
     }
 
-    func testNoDisplayKeepsTryingOtherErrorsGiveUp() {
+    /// Seen on a Mac that slept overnight: many tries without a display, then one "Start stream
+    /// failed", and the buffer stayed off for days.
+    func testAnotherErrorAfterManyTriesWithoutADisplayDoesNotEndTheWait() {
         var recovery = BufferRecovery()
         recovery.bufferLost()
-        for _ in 0..<10 {
+        for _ in 0..<50 {
+            _ = recovery.nextDelay()
+            recovery.startFailed(noDisplay: true)
+        }
+        recovery.startFailed(noDisplay: false)
+        XCTAssertTrue(recovery.isWaiting)
+        XCTAssertEqual(recovery.nextDelay(), 60)
+    }
+
+    func testOtherErrorsInARowSlowDownAndNeverStop() {
+        var recovery = BufferRecovery()
+        var delays: [Double] = []
+        for _ in 0..<5 {
+            recovery.startFailed(noDisplay: false)
+            if let delay = recovery.nextDelay() {
+                delays.append(delay)
+            }
+        }
+        XCTAssertEqual(delays, [2, 5, 300, 300, 300])
+        XCTAssertTrue(recovery.isWaiting)
+        XCTAssertEqual(recovery.attempts, 5)
+    }
+
+    func testAMissingDisplayInBetweenKeepsTheTriesQuick() {
+        var recovery = BufferRecovery()
+        recovery.startFailed(noDisplay: false)
+        recovery.startFailed(noDisplay: false)
+        recovery.startFailed(noDisplay: true)
+        recovery.startFailed(noDisplay: false)
+        XCTAssertEqual(recovery.nextDelay(), 2)
+    }
+
+    func testADisplayThatAppearsMakesTheTriesQuickAgain() {
+        var recovery = BufferRecovery()
+        for _ in 0..<5 {
+            recovery.startFailed(noDisplay: false)
             _ = recovery.nextDelay()
         }
-        XCTAssertTrue(recovery.keepsTrying(afterNoDisplay: true))
-        XCTAssertFalse(recovery.keepsTrying(afterNoDisplay: false))
-
-        var fresh = BufferRecovery()
-        fresh.bufferLost()
-        _ = fresh.nextDelay()
-        XCTAssertTrue(fresh.keepsTrying(afterNoDisplay: false))
-        _ = fresh.nextDelay()
-        _ = fresh.nextDelay()
-        XCTAssertFalse(fresh.keepsTrying(afterNoDisplay: false))
+        recovery.displaysChanged()
+        XCTAssertTrue(recovery.isWaiting)
+        XCTAssertEqual(recovery.nextDelay(), 2)
+        XCTAssertEqual(recovery.nextDelay(), 5)
     }
 
     func testAStartOrPauseEndsTheWait() {

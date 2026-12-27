@@ -67,9 +67,20 @@ extension AppState {
     func saveClip(from source: [ScreenBuffer], ranges: [(start: Double, end: Double)], app: NSRunningApplication?, framesPerSecond: Int? = nil) async throws -> Capture {
         let rate = framesPerSecond ?? settings.framesPerSecond
         guard let main = source.first else { throw BufferError.noDisplay }
+        // The buffer may be restarted or turned off meanwhile.
+        let hold = BufferHold(source, ranges: ranges)
+        // Clips that did not make it into a capture; after a success nothing is left there.
+        var exported: [URL] = []
+        defer {
+            hold.release()
+            for file in exported {
+                try? FileManager.default.removeItem(at: file)
+            }
+        }
         let environment = await EnvironmentCollector.snapshot(for: app, readURL: settings.readBrowserURL)
         if source.count == 1 {
             let clip = try await ClipComposer.export(buffers: source, ranges: ranges, area: nil, framesPerSecond: rate)
+            exported.append(clip.url)
             Log.info("clip exported: \(clip.duration)s → \(clip.url.lastPathComponent)")
             let capture = try store.add(kind: .video, mediaFile: clip.url, environment: environment, events: inputRecorder.events(for: clip), duration: clip.duration)
             attachSystemLog(to: capture, clip: clip, app: app)
@@ -82,6 +93,7 @@ extension AppState {
         for buffer in ordered {
             let clip = try await ClipComposer.export(buffers: [buffer], ranges: ranges, area: nil, framesPerSecond: rate, audioFrom: main)
             clips.append(clip)
+            exported.append(clip.url)
             variants.append(ScreenVariant(id: "display-\(buffer.displayID)", name: AppState.screenName(buffer.displayID), file: "screen-\(buffer.displayID).mp4", events: inputRecorder.events(for: clip), isMain: buffer === main))
         }
         // Clicks for the side-by-side picture, which is built only if someone picks it.
@@ -212,11 +224,13 @@ extension AppState {
         }
     }
 
-    func finishClip(_ clip: ClipExport, app: NSRunningApplication?) async throws {
+    func finishClip(_ clip: ClipExport, app: NSRunningApplication?) async throws -> Capture {
+        // Only a clip that could not be added is still there.
+        defer { try? FileManager.default.removeItem(at: clip.url) }
         let environment = await EnvironmentCollector.snapshot(for: app, readURL: settings.readBrowserURL)
         let events = inputRecorder.events(for: clip)
         let capture = try store.add(kind: .video, mediaFile: clip.url, environment: environment, events: events, duration: clip.duration)
         attachSystemLog(to: capture, clip: clip, app: app)
-        WindowManager.shared.openEditor(for: capture)
+        return capture
     }
 }

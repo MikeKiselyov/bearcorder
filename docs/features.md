@@ -62,7 +62,7 @@ it goes. The bug you could not reproduce is already recorded:
 - Every display is kept. The editor has a switch at the top: one display, another, or all side by
   side. It opens on the display the pointer was on.
 - When the displays go away (the lid closes, a monitor is unplugged, the Mac sleeps), the buffer
-  starts again by itself as soon as a display is back.
+  starts again by itself as soon as a display is back. After any other error it keeps trying too.
 - Clicks and shortcut keys are recorded with the clip and can be shown on the video and turned into
   steps.
 - When an app you used in the last 10 minutes crashes, the minute before the crash is saved for you,
@@ -135,6 +135,8 @@ opens in about half a second.
 
 - `⌥⇧6` starts and stops a recording, `⌥⇧7` pauses and resumes; the pause is cut out of the result.
 - When the disk is almost full, the recording stops by itself while there is still room to save it.
+- When a recording cannot be saved, it is kept while a window asks what to do: free up some space and
+  press Try again, or discard it.
 - System audio and your microphone are optional. A round camera bubble (`⌥⇧C`) can be dragged
   anywhere and resized by scrolling.
 

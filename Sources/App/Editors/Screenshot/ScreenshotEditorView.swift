@@ -389,13 +389,15 @@ private struct ScreenshotEditorContent: View {
             .tip(L("screenshot.export.format.tip", document.exportFormat.detail))
 
             Button(L("editors.save")) {
-                if let url = document.saveToFolder() {
-                    SystemActions.reveal([url])
+                Task {
+                    if let url = await document.saveToFolder() {
+                        SystemActions.reveal([url])
+                    }
                 }
             }
             .buttonStyle(SecondaryButtonStyle())
 
-            Button(L("screenshot.copy")) { document.copyToPasteboard() }
+            Button(L("screenshot.copy")) { Task { await document.copyToPasteboard() } }
                 .buttonStyle(AccentButtonStyle())
                 .keyboardShortcut("c", modifiers: .command)
         }

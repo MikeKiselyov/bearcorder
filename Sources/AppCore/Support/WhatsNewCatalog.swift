@@ -3,6 +3,12 @@
 /// top entry, the update badge compares it with GitHub, and CI refuses a pull request without one.
 public enum WhatsNewCatalog {
     public static let releases: [WhatsNewRelease] = [
+        WhatsNewRelease(id: 31, version: "0.20.0", title: "The buffer always comes back", items: [
+            WhatsNewRelease.Item(symbol: "arrow.clockwise", title: "The buffer starts again after any error", text: "After a night with the lid closed, one error from macOS could turn the buffer off for good. It keeps trying until it records again, and at once when a display is back or the Mac wakes up.", shortcut: "Buffer"),
+            WhatsNewRelease.Item(symbol: "arrow.uturn.backward.circle", title: "Try again when a recording is not saved", text: "When a recording cannot be saved, for example on a full disk, it is kept: free up some space and press Try again. Before, it was lost.", shortcut: "Recording"),
+            WhatsNewRelease.Item(symbol: "internaldrive", title: "No old buffer files on the disk", text: "Pausing or restarting the buffer deletes what it had recorded right away, not when the app quits.", shortcut: "Buffer"),
+            WhatsNewRelease.Item(symbol: "bolt", title: "Copy and Save without a pause", text: "A big screenshot is copied and saved in the background, and the editor does less work after each mark.", shortcut: "Screenshot editor"),
+        ]),
         WhatsNewRelease(id: 30, version: "0.19.0", title: "No freezes, safer recording", items: [
             WhatsNewRelease.Item(symbol: "hourglass", title: "No freeze after launch", text: "Fixed a freeze of a few seconds soon after launch that some Macs had, with the processor kept busy."),
             WhatsNewRelease.Item(symbol: "externaldrive.badge.exclamationmark", title: "Recording stops before the disk is full", text: "The recording stops by itself while there is still room to save it, with 1 GB to spare, and a note says \"Recording stopped: the disk is almost full.\"", shortcut: "Recording"),

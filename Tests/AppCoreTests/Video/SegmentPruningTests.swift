@@ -24,4 +24,16 @@ final class SegmentPruningTests: XCTestCase {
     func testAFailedSegmentIsRemovedWhenRecent() {
         XCTAssertTrue(SegmentPruning.shouldRemove(state: .failed, end: 30, keepFrom: 20))
     }
+
+    func testASegmentASaveNeedsIsHeld() {
+        XCTAssertTrue(SegmentPruning.isHeld(start: 0, end: 10, holds: [5...25], margin: 1))
+        XCTAssertTrue(SegmentPruning.isHeld(start: 20, end: 30, holds: [5...25], margin: 1))
+        XCTAssertTrue(SegmentPruning.isHeld(start: 0, end: 4.5, holds: [5...25], margin: 1))
+    }
+
+    func testOtherSegmentsAreNotHeld() {
+        XCTAssertFalse(SegmentPruning.isHeld(start: 0, end: 3, holds: [5...25], margin: 1))
+        XCTAssertFalse(SegmentPruning.isHeld(start: 26, end: 36, holds: [5...25], margin: 1))
+        XCTAssertFalse(SegmentPruning.isHeld(start: 0, end: 10, holds: [], margin: 1))
+    }
 }

@@ -143,6 +143,8 @@ final class ScreenshotDocument {
     /// File size in bytes of each export format for the picture as it is now.
     var exportSizes: [ExportFormat: Int] = [:]
     @ObservationIgnored private var sizeTask: Task<Void, Never>?
+    @ObservationIgnored private var isSavingToFolder = false
+    @ObservationIgnored private let forEditing: Bool
     /// How many times `render` ran; the self-test checks that a save renders the picture once.
     @ObservationIgnored private(set) var renderCount = 0
     /// Opens at the last zoom (100% the first time); every change is remembered for the next one.
@@ -163,6 +165,7 @@ final class ScreenshotDocument {
     /// it shows what was saved with it, never the editor's remembered badge.
     init?(capture: Capture, forEditing: Bool = true) {
         self.capture = capture
+        self.forEditing = forEditing
         self.projectWriter = EditorProjectFile.writer(for: capture.projectURL)
         if !forEditing {
             showBadge = false
@@ -536,16 +539,28 @@ final class ScreenshotDocument {
         return capture.environment.badgeLines()
     }
 
+    /// Everything the saved picture is drawn from, copied at one moment: the drawing and the encoding
+    /// run off the main thread while the editor goes on. CGImage is immutable.
+    private struct Drawing: @unchecked Sendable {
+        var base: CGImage
+        var annotations: [Annotation]
+        var area: CGRect
+        var badgeLines: [String]?
+        var badgeCorner: BadgeCorner
+        var scale: CGFloat
+
+        func image() -> CGImage? {
+            return AnnotationRenderer.renderImage(base: base, annotations: annotations, crop: area, badgeLines: badgeLines, badgeCorner: badgeCorner, badgeScale: scale)
+        }
+    }
+
+    private var drawing: Drawing {
+        return Drawing(base: base, annotations: annotations, area: savedArea, badgeLines: showBadge ? badgeLines : nil, badgeCorner: badgeCorner, scale: unit)
+    }
+
     func render() -> CGImage? {
         renderCount += 1
-        return AnnotationRenderer.renderImage(
-            base: base,
-            annotations: annotations,
-            crop: savedArea,
-            badgeLines: showBadge ? badgeLines : nil,
-            badgeCorner: badgeCorner,
-            badgeScale: unit
-        )
+        return drawing.image()
     }
 
     nonisolated static func encode(_ image: CGImage, as format: ExportFormat) -> Data? {
@@ -566,38 +581,34 @@ final class ScreenshotDocument {
         return rep.representation(using: .jpeg, properties: [.compressionFactor: format.jpegQuality])
     }
 
-    /// Encodes the picture in every format in the background, shortly after the last change.
+    /// Measures the picture in the background after the last change: the chosen format soon, the
+    /// others once the person stops editing. Encoding all of them after every mark kept a core busy
+    /// for up to half a second each time.
     func refreshExportSizes() {
+        if !forEditing { return }
         sizeTask?.cancel()
         sizeTask = Task { @MainActor in
             try? await Task.sleep(nanoseconds: 400_000_000)
-            if Task.isCancelled {
-                return
-            }
-            // What `render` needs is copied here; the drawing runs with the encoding, off the main
-            // thread, so an edit of a big screenshot does not hold up the next one.
-            let frozen = FrozenImage(image: base)
-            let marks = annotations
-            let area = savedArea
-            var lines: [String]? = nil
-            if showBadge {
-                lines = badgeLines
-            }
-            let corner = badgeCorner
-            let scale = unit
-            let measured = await Task.detached(priority: .utility) { () -> [ExportFormat: Int]? in
+            if Task.isCancelled { return }
+            let current = drawing
+            let chosen = exportFormat
+            let drawn = await Task.detached(priority: .utility) { () -> (picture: FrozenImage, size: Int?)? in
                 HeavyWork.ran("export sizes")
-                guard let image = AnnotationRenderer.renderImage(base: frozen.image, annotations: marks, crop: area, badgeLines: lines, badgeCorner: corner, badgeScale: scale) else { return nil }
-                var result: [ExportFormat: Int] = [:]
-                for format in ExportFormat.allCases {
-                    if let data = ScreenshotDocument.encode(image, as: format) {
-                        result[format] = data.count
-                    }
-                }
-                return result
+                guard let image = current.image() else { return nil }
+                return (picture: FrozenImage(image: image), size: ScreenshotDocument.encode(image, as: chosen)?.count)
             }.value
-            if let sizes = measured, !Task.isCancelled {
-                exportSizes = sizes
+            guard let drawn, !Task.isCancelled else { return }
+            exportSizes[chosen] = drawn.size
+
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            for format in ExportFormat.allCases where format != chosen {
+                if Task.isCancelled { return }
+                let size = await Task.detached(priority: .utility) { () -> Int? in
+                    HeavyWork.ran("export sizes")
+                    return ScreenshotDocument.encode(drawn.picture.image, as: format)?.count
+                }.value
+                if Task.isCancelled { return }
+                exportSizes[format] = size
             }
         }
     }
@@ -608,17 +619,16 @@ final class ScreenshotDocument {
         return DataSizeConverter.describe(Double(bytes)).decimal
     }
 
-    /// Writes the rendered image to a temp file named for sharing (drag and drop, Copy).
+    /// Writes the rendered image to a temp file named for sharing (drag and drop).
     func renderToTemporaryFile() -> URL? {
-        guard let image = render() else { return nil }
-        return temporaryFile(of: image)
+        guard let image = render(), let data = ScreenshotDocument.encode(image, as: exportFormat) else { return nil }
+        return ScreenshotDocument.temporaryFile(data, createdAt: capture.createdAt, format: exportFormat)
     }
 
-    private func temporaryFile(of image: CGImage) -> URL? {
-        guard let data = ScreenshotDocument.encode(image, as: exportFormat) else { return nil }
+    nonisolated private static func temporaryFile(_ data: Data, createdAt: Date, format: ExportFormat) -> URL? {
         let folder = AppPaths.temporary.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let url = folder.appendingPathComponent(AppPaths.exportName(date: capture.createdAt)).appendingPathExtension(exportFormat.fileExtension)
+        let url = folder.appendingPathComponent(AppPaths.exportName(date: createdAt)).appendingPathExtension(format.fileExtension)
         do {
             try data.write(to: url)
             return url
@@ -627,31 +637,75 @@ final class ScreenshotDocument {
         }
     }
 
-    func copyToPasteboard() {
-        guard let image = render(), let png = ImageFiles.pngData(image) else { return }
+    /// The picture is drawn and encoded in the background; "Copied" shows when it can be pasted.
+    func copyToPasteboard() async {
+        renderCount += 1
+        let current = drawing
+        let format = exportFormat
+        let copied = capture
         let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
+        // A paste that comes before the picture is ready gets nothing instead of what was copied before.
+        let claimed = pasteboard.clearContents()
+        let made = await Task.detached(priority: .userInitiated) { () -> (picture: FrozenImage, png: Data, file: URL?)? in
+            HeavyWork.ran("copy screenshot")
+            guard let image = current.image(), let png = ScreenshotDocument.encode(image, as: .png) else { return nil }
+            var data: Data? = png
+            if format != .png {
+                data = ScreenshotDocument.encode(image, as: format)
+            }
+            var file: URL?
+            if let data {
+                file = ScreenshotDocument.temporaryFile(data, createdAt: copied.createdAt, format: format)
+            }
+            return (picture: FrozenImage(image: image), png: png, file: file)
+        }.value
+        guard let made else {
+            message = L("screenshot.message.copyFailed")
+            return
+        }
+        // Something else was copied meanwhile, and that is what the person wants to paste.
+        if pasteboard.changeCount != claimed { return }
         // Image data for chat apps plus a file for Finder and Jira attachments.
         let item = NSPasteboardItem()
-        item.setData(png, forType: .png)
-        if let file = temporaryFile(of: image) {
+        item.setData(made.png, forType: .png)
+        if let file = made.file {
             item.setString(file.absoluteString, forType: .fileURL)
         }
         pasteboard.writeObjects([item])
-        updateThumbnail(image)
         message = L("screenshot.message.copied")
+        await CaptureStore.shared.updateThumbnail(for: copied, image: made.picture)
     }
 
-    func saveToFolder() -> URL? {
-        guard let image = render(), let data = ScreenshotDocument.encode(image, as: exportFormat) else { return nil }
-        let url = AppPaths.uniqueURL(in: AppSettings.shared.outputFolder, name: AppPaths.exportName(date: capture.createdAt), ext: exportFormat.fileExtension)
-        do {
-            try data.write(to: url)
-            updateThumbnail(image)
-            message = L("screenshot.message.saved", url.deletingLastPathComponent().lastPathComponent)
-            return url
-        } catch {
+    /// Nil when it failed (`message` says why) or while the previous save still runs.
+    func saveToFolder() async -> URL? {
+        if isSavingToFolder { return nil }
+        isSavingToFolder = true
+        defer { isSavingToFolder = false }
+        renderCount += 1
+        let current = drawing
+        let format = exportFormat
+        let saved = capture
+        let folder = AppSettings.shared.outputFolder
+        let result = await Task.detached(priority: .userInitiated) { () -> Result<(picture: FrozenImage, url: URL), Error>? in
+            HeavyWork.ran("save screenshot")
+            guard let image = current.image(), let data = ScreenshotDocument.encode(image, as: format) else { return nil }
+            let url = AppPaths.uniqueURL(in: folder, name: AppPaths.exportName(date: saved.createdAt), ext: format.fileExtension)
+            do {
+                try data.write(to: url)
+                return .success((picture: FrozenImage(image: image), url: url))
+            } catch {
+                return .failure(error)
+            }
+        }.value
+        switch result {
+        case .success(let written):
+            message = L("screenshot.message.saved", written.url.deletingLastPathComponent().lastPathComponent)
+            await CaptureStore.shared.updateThumbnail(for: saved, image: written.picture)
+            return written.url
+        case .failure(let error):
             message = L("screenshot.message.saveFailed", error.localizedDescription)
+            return nil
+        case nil:
             return nil
         }
     }
@@ -666,10 +720,6 @@ final class ScreenshotDocument {
         pasteboard.clearContents()
         pasteboard.setString(capture.environment.markdown(), forType: .string)
         message = L("editors.message.environmentCopied")
-    }
-
-    private func updateThumbnail(_ image: CGImage) {
-        CaptureStore.shared.updateThumbnail(for: capture, image: image)
     }
 
     // MARK: Persistence

@@ -88,6 +88,10 @@ final class AppState {
     @ObservationIgnored var bufferFilterRefresh: Task<Void, Never>?
     /// Tests only: the next starts fail as if no display were there.
     @ObservationIgnored var failingBufferStartsForTests = 0
+    /// Tests only: the next saves of a recording fail as if the disk were full.
+    @ObservationIgnored var failingRecordingSavesForTests = 0
+    /// Tests only: how many times "Try again" is chosen while no alert is shown.
+    @ObservationIgnored var recordingSaveRetriesForTests = 0
 
     /// Inserted in the menu bar; taken out and put back to move it.
     var showsMenuBarItem = true

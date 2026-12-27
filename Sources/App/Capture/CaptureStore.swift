@@ -136,9 +136,19 @@ final class CaptureStore {
     /// Moves a media file into the store and writes metadata plus a thumbnail.
     func add(kind: Capture.Kind, mediaFile: URL, environment: EnvironmentSnapshot, events: [InputEvent] = [], duration: Double = 0) throws -> Capture {
         let capture = Capture(id: UUID(), kind: kind, createdAt: Date(), environment: environment, duration: duration, events: events)
-        try FileManager.default.createDirectory(at: capture.folder, withIntermediateDirectories: true)
-        try FileManager.default.moveItem(at: mediaFile, to: capture.mediaURL)
-        try save(capture)
+        let files = FileManager.default
+        do {
+            try files.createDirectory(at: capture.folder, withIntermediateDirectories: true)
+            try files.moveItem(at: mediaFile, to: capture.mediaURL)
+            try save(capture)
+        } catch {
+            // A folder without its metadata never shows up in the list, it only takes space.
+            try? files.moveItem(at: capture.mediaURL, to: mediaFile)
+            if files.fileExists(atPath: mediaFile.path) {
+                try? files.removeItem(at: capture.folder)
+            }
+            throw error
+        }
         makeThumbnail(for: capture)
         captures.insert(capture, at: 0)
         return capture
@@ -371,8 +381,12 @@ final class CaptureStore {
     }
 
     /// Refreshes the thumbnail from an edited render.
-    func updateThumbnail(for capture: Capture, image: CGImage) {
-        CaptureStore.writeThumbnail(image, to: capture.thumbnailURL)
+    func updateThumbnail(for capture: Capture, image: FrozenImage) async {
+        let target = capture.thumbnailURL
+        await Task.detached(priority: .utility) {
+            HeavyWork.ran("screenshot thumbnail")
+            CaptureStore.writeThumbnail(image.image, to: target)
+        }.value
         forgetThumbnail(capture.id)
     }
 
